@@ -1,0 +1,111 @@
+# Stock Price Trend Analyzer - Colab ready
+# Run in Colab. Install yfinance if needed.
+
+# !pip install yfinance pandas matplotlib
+
+import yfinance as yf
+import pandas as pd
+import matplotlib.pyplot as plt
+from datetime import datetime, timedelta
+
+def fetch_stock(ticker, period='1y', interval='1d'):
+    """
+    Fetch historical OHLCV data using yfinance.
+    - ticker: ticker string, e.g., 'AAPL'
+    - period: '1y', '6mo', '2y', '5y', etc. OR use start/end dates with yf.download
+    - interval: '1d', '1h', '1m' etc.
+    Returns: pandas.DataFrame with Date index
+    """
+    data = yf.Ticker(ticker).history(period=period, interval=interval, auto_adjust=False)
+    if data.empty:
+        raise ValueError("No data returned. Check ticker or period.")
+    data.index = pd.to_datetime(data.index)
+    return data
+
+def add_indicators(df, sma_windows=(20,50,200), ema_windows=(20,50)):
+    for w in sma_windows:
+        df[f'SMA{w}'] = df['Close'].rolling(window=w).mean()
+    for w in ema_windows:
+        df[f'EMA{w}'] = df['Close'].ewm(span=w, adjust=False).mean()
+    return df
+
+def find_crossovers(df, short='SMA50', long='SMA200'):
+    """
+    Identify crossover points where short SMA crosses long SMA.
+    Returns list of dicts: {'date', 'type' ('golden'/'death'), 'price'}
+    """
+    s = df[short]
+    l = df[long]
+    # Boolean series where short > long
+    above = s > l
+    cross = above.astype(int).diff()  # +1 means short crossed above (golden), -1 means crossed below (death)
+    crosses = []
+    for idx, val in cross.dropna().items():
+        if val == 1:
+            crosses.append({'date': idx, 'type': 'golden', 'price': df.loc[idx, 'Close']})
+        elif val == -1:
+            crosses.append({'date': idx, 'type': 'death', 'price': df.loc[idx, 'Close']})
+    return crosses
+
+def plot_with_indicators(df, ticker, sma_to_plot=[50,200], ema_to_plot=[20]):
+    plt.figure(figsize=(14,8))
+    plt.plot(df.index, df['Close'], label='Close', linewidth=1.2)
+    for w in sma_to_plot:
+        col = f'SMA{w}'
+        if col in df:
+            plt.plot(df.index, df[col], label=col, linewidth=1)
+    for w in ema_to_plot:
+        col = f'EMA{w}'
+        if col in df:
+            plt.plot(df.index, df[col], label=col, linestyle='--', linewidth=1)
+    # Mark crossovers for SMA50 & SMA200 if present
+    if 'SMA50' in df and 'SMA200' in df:
+        crosses = find_crossovers(df, 'SMA50', 'SMA200')
+        for c in crosses:
+            color = 'g' if c['type']=='golden' else 'r'
+            plt.scatter(c['date'], c['price'], color=color, s=80, edgecolor='k', zorder=3)
+            plt.text(c['date'], c['price']*(1.01 if c['type']=='golden' else 0.99),
+                     c['type'], color=color, fontsize=9, ha='center')
+    plt.title(f"{ticker} - Close price with SMAs/EMAs")
+    plt.xlabel("Date")
+    plt.ylabel("Price")
+    plt.legend()
+    plt.grid(alpha=0.2)
+    plt.show()
+
+def summary_signals(df):
+    # Simple signal: compare latest SMA50 vs SMA200 and slope of SMA50
+    latest = df.iloc[-1]
+    signals = []
+    if 'SMA50' in df and 'SMA200' in df:
+        if latest['SMA50'] > latest['SMA200']:
+            signals.append("SMA50 > SMA200 => medium-term bullish")
+        else:
+            signals.append("SMA50 < SMA200 => medium-term bearish")
+        # slope
+        sma50_recent = df['SMA50'].dropna()
+        if len(sma50_recent) >= 5:
+            slope = sma50_recent.iloc[-1] - sma50_recent.iloc[-5]
+            signals.append(f"SMA50 change over last 5 periods: {slope:.2f}")
+    # simple momentum
+    returns_7 = df['Close'].pct_change(7).iloc[-1]
+    signals.append(f"7-period return: {returns_7*100:.2f}%")
+    return signals
+
+# --------- Usage in Colab ---------
+# Example run: change ticker and period as needed
+ticker = "AAPL"   # <-- change to any valid ticker, e.g., 'MSFT', 'TSLA', 'RELIANCE.NS' for NSE (yfinance supports some)
+period = "1y"     # last 1 year
+interval = "1d"
+
+df = fetch_stock(ticker, period=period, interval=interval)
+df = add_indicators(df, sma_windows=(20,50,200), ema_windows=(20,50))
+plot_with_indicators(df, ticker, sma_to_plot=[50,200], ema_to_plot=[20])
+signals = summary_signals(df)
+print("Signals / Summary:")
+for s in signals:
+    print("-", s)
+
+# Show last few rows for inspection
+print("\nRecent data snapshot:")
+print(df[['Close','SMA20','SMA50','SMA200','EMA20']].tail(8))
